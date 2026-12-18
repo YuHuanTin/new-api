@@ -279,14 +279,9 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	stream := awsResp.GetStream()
 	defer stream.Close()
 
-	claudeInfo := &claude.ClaudeResponseInfo{
-		ResponseId:   helper.GetResponseID(c),
-		Created:      common.GetTimestamp(),
-		Model:        info.UpstreamModelName,
-		ResponseText: strings.Builder{},
-		Usage:        &dto.Usage{},
-	}
-
+	helper.SetEventStreamHeaders(c)
+	output := claude.NewStream(c, info)
+	var streamErr *types.NewAPIError
 	events := stream.Events()
 streamLoop:
 	for {
@@ -304,36 +299,42 @@ streamLoop:
 			switch v := event.(type) {
 			case *bedrockruntimeTypes.ResponseStreamMemberChunk:
 				info.SetFirstResponseTime()
-				respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes))
-				if respErr != nil {
-					return respErr, nil
-				}
+				streamErr = output.HandleData(c, info, string(v.Value.Bytes))
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				fmt.Println(common.LogText("unknown tag: %v", v.Tag))
-				return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
+				streamErr = types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest)
 			default:
 				fmt.Println(common.LogText("union is nil or unknown type"))
-				return types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeInvalidRequest), nil
+				streamErr = types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeInvalidRequest)
+			}
+			if streamErr != nil {
+				break streamLoop
 			}
 		}
 	}
 
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
+	case requestContext.Err() != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, requestContext.Err())
+	case streamErr != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, streamErr)
 	case ctx.Err() != nil:
-		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, ctx.Err())
+		streamErr = newAwsInvokeError(requestContext, ctx.Err(), "InvokeModelWithResponseStream")
 	case stream.Err() != nil:
 		// SDK 错误可能带上游内容；公开的流状态只记分类，原文留在 root 抓包里。
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, nil)
+		streamErr = newAwsInvokeError(requestContext, stream.Err(), "InvokeModelWithResponseStream")
 	case info.StreamStatus.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted):
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, io.ErrUnexpectedEOF)
 	default:
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 	}
-	_ = stream.Close()
-	claude.HandleStreamFinalResponse(c, info, claudeInfo)
-	return nil, claudeInfo.Usage
+	if streamErr != nil {
+		info.StreamStatus.MarkFailed(string(streamErr.GetErrorCode()), string(streamErr.GetErrorType()), streamErr.StatusCode)
+	}
+	usage, streamErr := output.Finish(c, info, streamErr)
+	return streamErr, usage
 }
 
 // Nova模型处理函数

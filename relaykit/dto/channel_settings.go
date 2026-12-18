@@ -40,6 +40,10 @@ type ChannelSettings struct {
 	// disables the offending account once the threshold is exceeded. Every
 	// channel starts with it off, so enabling it is always a deliberate act
 	CyberGuardEnabled bool `json:"cyber_guard_enabled,omitempty"`
+	// NoChargeEmptyFailure refunds a stream the upstream ends without sending
+	// a single event, for upstreams that do not bill such failures. Off keeps
+	// charging the estimate.
+	NoChargeEmptyFailure bool `json:"no_charge_empty_failure,omitempty"`
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`

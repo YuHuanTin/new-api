@@ -8,5 +8,5 @@ func (s *StreamStatus) Failed() bool {
 	if s == nil {
 		return false
 	}
-	return !s.IsNormalEnd() || s.HasErrors() || s.ResponseFailed()
+	return !s.IsNormalEnd() || s.HasErrors() || s.ResponseFailed() || s.EndedWithoutEvent()
 }

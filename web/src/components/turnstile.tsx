@@ -17,6 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useEffectEvent, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { Alert, AlertDescription } from '@/components/ui/alert'
 
 declare global {
   interface Window {
@@ -42,11 +45,13 @@ export function Turnstile({
   size = 'normal',
   className,
 }: TurnstileProps) {
+  const { t } = useTranslation()
   const ref = useRef<HTMLDivElement | null>(null)
   const verify = useEffectEvent(onVerify)
   const expire = useEffectEvent(() => onExpire?.())
 
   useEffect(() => {
+    if (!siteKey) return
     const element = ref.current
     if (!element) return
 
@@ -114,6 +119,16 @@ export function Turnstile({
       script.removeEventListener('error', error)
     }
   }, [siteKey, size])
+
+  if (!siteKey) {
+    return (
+      <Alert variant='destructive'>
+        <AlertDescription>
+          {t('Turnstile is enabled but site key is empty.')}
+        </AlertDescription>
+      </Alert>
+    )
+  }
 
   return <div ref={ref} className={className} />
 }

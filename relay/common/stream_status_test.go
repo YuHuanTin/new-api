@@ -189,6 +189,13 @@ func TestStreamStatus_Failed(t *testing.T) {
 	}
 }
 
+func TestStreamStatus_EmptyUpstreamEOFIsFailure(t *testing.T) {
+	s := NewStreamStatus()
+	s.SetEndReason(StreamEndReasonEOF, nil)
+	s.MarkNoEvent("", 0)
+	assert.True(t, s.Failed())
+}
+
 func TestStreamStatus_Failed_NilSafe(t *testing.T) {
 	t.Parallel()
 	var s *StreamStatus

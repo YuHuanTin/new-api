@@ -118,9 +118,8 @@ func performRootUserRequest(t *testing.T, handler gin.HandlerFunc, path string, 
 
 // manageUserProof signs the root operator in and issues a password-method proof
 // bound to one ManageUser operation.
-func manageUserProof(t *testing.T, db *gorm.DB, operation service.VerificationOperation) (service.AuthIdentity, string) {
+func manageUserProof(t *testing.T, operator model.User, operation service.VerificationOperation) (service.AuthIdentity, string) {
 	t.Helper()
-	operator := createQuotaTestOperator(t, db, common.RoleRootUser)
 	require.NoError(t, model.PublishUserAuthCache(operator.Id))
 	bundle, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "manage-user-test")
 	require.NoError(t, err)
@@ -147,7 +146,8 @@ func TestManageUserDisableAdvancesAuthVersionOnceAndRevokesSession(t *testing.T)
 		LastActiveAt: now, ExpiresAt: now + 3600,
 	}).Error)
 
-	identity, proof := manageUserProof(t, db, service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"disable"}`, user.Id))})
+	operator := createQuotaTestOperator(t, db, common.RoleRootUser)
+	identity, proof := manageUserProof(t, operator, service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"disable"}`, user.Id))})
 	recorder := performVerifiedManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"disable"}`, user.Id), identity, proof)
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), `"success":true`)
@@ -189,7 +189,8 @@ func TestManageUserDemoteAdvancesAuthVersionAndRevokesSessionsOnce(t *testing.T)
 		}
 	}))
 
-	identity, proof := manageUserProof(t, db, service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"demote"}`, user.Id))})
+	operator := createQuotaTestOperator(t, db, common.RoleRootUser)
+	identity, proof := manageUserProof(t, operator, service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"demote"}`, user.Id))})
 	recorder := performVerifiedManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"demote"}`, user.Id), identity, proof)
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), `"success":true`)
@@ -216,7 +217,8 @@ func TestManageUserDeleteReturnsImmediatelyAndUnknownActionFails(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&deleted).Error)
 
-	identity, proof := manageUserProof(t, db, service.VerificationOperation{Scope: service.VerificationScopeAdminUserDelete, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, deleted.Id))})
+	operator := createQuotaTestOperator(t, db, common.RoleRootUser)
+	identity, proof := manageUserProof(t, operator, service.VerificationOperation{Scope: service.VerificationScopeAdminUserDelete, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, deleted.Id))})
 	recorder := performVerifiedManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"delete"}`, deleted.Id), identity, proof)
 	assert.Contains(t, recorder.Body.String(), `"success":true`)
 	var deletedCount int64
@@ -734,6 +736,7 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 
 func TestDeleteUserBatchDeletesSelectionOnceOrRejectsWholeBatch(t *testing.T) {
 	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.ExternalIdentityClaim{}, &model.TwoFABackupCode{}, &model.Token{}, &model.UserOAuthBinding{}))
 	createBatchUser := func(name string, role int) model.User {
 		user := model.User{
 			Username: name, Password: "password", Role: role,
@@ -746,6 +749,7 @@ func TestDeleteUserBatchDeletesSelectionOnceOrRejectsWholeBatch(t *testing.T) {
 	second := createBatchUser("batch-second", common.RoleCommonUser)
 	root := createBatchUser("batch-root", common.RoleRootUser)
 	admin := createBatchUser("batch-admin", common.RoleAdminUser)
+	operator := createQuotaTestOperator(t, db, common.RoleRootUser)
 	countActive := func(ids ...int) int64 {
 		var count int64
 		require.NoError(t, db.Model(&model.User{}).Where("id IN ?", ids).Count(&count).Error)
@@ -754,7 +758,7 @@ func TestDeleteUserBatchDeletesSelectionOnceOrRejectsWholeBatch(t *testing.T) {
 
 	t.Run("a Root account in the selection rejects the whole batch", func(t *testing.T) {
 		ids := []int{first.Id, root.Id}
-		identity, proof := manageUserProof(t, db, service.VerificationOperation{Scope: service.VerificationScopeAdminUserBatchDelete, Context: []byte(fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, root.Id))})
+		identity, proof := manageUserProof(t, operator, service.VerificationOperation{Scope: service.VerificationScopeAdminUserBatchDelete, Context: []byte(fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, root.Id))})
 		body := fmt.Sprintf(`{"ids":[%d,%d]}`, first.Id, root.Id)
 		recorder := performRootUserRequest(t, DeleteUserBatch, "/api/user/batch_delete", body, identity, proof)
 		assert.Contains(t, recorder.Body.String(), `"success":false`)
@@ -762,7 +766,7 @@ func TestDeleteUserBatchDeletesSelectionOnceOrRejectsWholeBatch(t *testing.T) {
 	})
 
 	t.Run("a proof for another selection cannot delete this one", func(t *testing.T) {
-		identity, proof := manageUserProof(t, db, service.VerificationOperation{Scope: service.VerificationScopeAdminUserBatchDelete, Context: []byte(fmt.Sprintf(`{"user_ids":[%d]}`, first.Id))})
+		identity, proof := manageUserProof(t, operator, service.VerificationOperation{Scope: service.VerificationScopeAdminUserBatchDelete, Context: []byte(fmt.Sprintf(`{"user_ids":[%d]}`, first.Id))})
 		body := fmt.Sprintf(`{"ids":[%d,%d]}`, first.Id, second.Id)
 		recorder := performRootUserRequest(t, DeleteUserBatch, "/api/user/batch_delete", body, identity, proof)
 		assert.Contains(t, recorder.Body.String(), `"success":false`)
@@ -770,7 +774,7 @@ func TestDeleteUserBatchDeletesSelectionOnceOrRejectsWholeBatch(t *testing.T) {
 	})
 
 	t.Run("a selection with an unknown ID deletes nothing", func(t *testing.T) {
-		identity, proof := manageUserProof(t, db, service.VerificationOperation{Scope: service.VerificationScopeAdminUserBatchDelete, Context: []byte(fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, 999999))})
+		identity, proof := manageUserProof(t, operator, service.VerificationOperation{Scope: service.VerificationScopeAdminUserBatchDelete, Context: []byte(fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, 999999))})
 		body := fmt.Sprintf(`{"ids":[%d,999999]}`, first.Id)
 		recorder := performRootUserRequest(t, DeleteUserBatch, "/api/user/batch_delete", body, identity, proof)
 		assert.Contains(t, recorder.Body.String(), `"success":false`)
@@ -784,12 +788,12 @@ func TestDeleteUserBatchDeletesSelectionOnceOrRejectsWholeBatch(t *testing.T) {
 	})
 
 	t.Run("one proof deletes the whole selection regardless of input order", func(t *testing.T) {
-		identity, proof := manageUserProof(t, db, service.VerificationOperation{Scope: service.VerificationScopeAdminUserBatchDelete, Context: []byte(fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, second.Id))})
+		identity, proof := manageUserProof(t, operator, service.VerificationOperation{Scope: service.VerificationScopeAdminUserBatchDelete, Context: []byte(fmt.Sprintf(`{"user_ids":[%d,%d]}`, first.Id, second.Id))})
 		body := fmt.Sprintf(`{"ids":[%d,%d]}`, second.Id, first.Id)
 		recorder := performRootUserRequest(t, DeleteUserBatch, "/api/user/batch_delete", body, identity, proof)
 		assert.Contains(t, recorder.Body.String(), `"success":true`)
-		var deleted int64
-		require.NoError(t, db.Unscoped().Model(&model.User{}).Where("id IN ? AND deleted_at IS NOT NULL", []int{first.Id, second.Id}).Count(&deleted).Error)
-		assert.EqualValues(t, 2, deleted)
+		var remaining int64
+		require.NoError(t, db.Unscoped().Model(&model.User{}).Where("id IN ?", []int{first.Id, second.Id}).Count(&remaining).Error)
+		assert.Zero(t, remaining)
 	})
 }

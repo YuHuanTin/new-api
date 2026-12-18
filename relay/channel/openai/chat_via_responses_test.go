@@ -280,7 +280,7 @@ func TestOaiChatToResponsesStreamHandlerKeepsCyberPolicyErrorCode(t *testing.T) 
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 
 	body := strings.Join([]string{
-		`data: {"error":{"code":"cyber_policy","message":"Request blocked by content policy."}}`,
+		`data: {"error":{"code":"cyber_policy","message":"dial tcp backend.test:8080: i/o timeout"}}`,
 		`data: [DONE]`,
 		``,
 	}, "\n")
@@ -294,6 +294,7 @@ func TestOaiChatToResponsesStreamHandlerKeepsCyberPolicyErrorCode(t *testing.T) 
 	got := recorder.Body.String()
 	assert.Contains(t, got, `event: error`)
 	assert.Contains(t, got, `"code":"cyber_policy"`)
+	assert.Equal(t, 2, strings.Count(got, "dial tcp backend.test:8080: i/o timeout"))
 	assert.Contains(t, got, `event: response.failed`)
 }
 
