@@ -144,6 +144,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
+	if relayInfo.EmptyFailure && !relayInfo.IsStream {
+		other.SetPublic("empty_failure", true)
+	}
 	appendStreamStatus(relayInfo, other)
 	if relayInfo.IsStream && relayInfo.StreamStatus.Failed() {
 		// 失败的流也要留下现场，异常管理里才看得到原始请求和上游响应
@@ -188,12 +191,11 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	}
 	ss := relayInfo.StreamStatus
 	status := "ok"
-	emptyFailure := ss.EndedWithoutEvent()
-	if ss.Failed() {
+	emptyFailure := relayInfo.EmptyFailure || ss.EndedWithoutEvent()
+	if ss.Failed() || emptyFailure {
 		status = "error"
 	}
 	if emptyFailure {
-		// Charged on a channel that bills streams without output.
 		other.SetPublic("empty_failure", true)
 	}
 	streamInfo := map[string]any{

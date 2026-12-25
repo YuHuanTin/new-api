@@ -214,7 +214,7 @@ func TestRankingsUsesLogTokenTotals(t *testing.T) {
 					ModelName: "mixed-protocol-model", PromptTokens: tc.prompt, CompletionTokens: 100,
 					TokenId: 1, ChannelId: 1, Group: "default", Quota: 7, Other: other,
 				})
-				SaveQuotaDataCache()
+				saveQuotaDataCache(context.Background())
 			}
 			stat, err := SumAllLogTokens(context.Background(), LogFilter{Type: LogTypeConsume})
 			require.NoError(t, err)

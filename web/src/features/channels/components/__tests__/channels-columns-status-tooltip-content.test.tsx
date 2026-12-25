@@ -32,7 +32,7 @@ import { channelSchema, type Channel } from '../../types'
 import { useChannelsColumns } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
 
-function ExampleAutoDisabledStatusCell(props: { channel: Channel }) {
+function ExampleChannelCell(props: { channel: Channel; column: string }) {
   const table = useReactTable({
     data: [props.channel],
     columns: useChannelsColumns({ enableSelection: false }),
@@ -41,7 +41,7 @@ function ExampleAutoDisabledStatusCell(props: { channel: Channel }) {
   const cell = table
     .getRowModel()
     .rows[0]?.getAllCells()
-    .find((item) => item.column.id === 'status')
+    .find((item) => item.column.id === props.column)
 
   return cell ? flexRender(cell.column.columnDef.cell, cell.getContext()) : null
 }
@@ -78,7 +78,7 @@ function renderAutoDisabledChannel(
   render(
     <QueryClientProvider client={queryClient}>
       <ChannelsProvider>
-        <ExampleAutoDisabledStatusCell channel={channelItem} />
+        <ExampleChannelCell channel={channelItem} column='status' />
       </ChannelsProvider>
     </QueryClientProvider>
   )
@@ -139,4 +139,31 @@ test('shows the next retry countdown for an auto-disabled channel', async () => 
 
   // 封禁 1 分钟 + 10 分钟间隔 → 还剩 9 分钟左右（hover 与渲染会耗掉几秒）
   expect(await screen.findByText(/Next retry: in (9m|8m\d+s)/)).toBeVisible()
+})
+
+test('the name cell warns about overrides even when their values are hidden', () => {
+  const channel = channelSchema.parse({
+    id: 2,
+    type: 1,
+    key: '',
+    name: 'Restricted',
+    status: 1,
+    created_time: 1,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 0,
+    setting: 'null',
+    param_override: null,
+    has_param_override: true,
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <ExampleChannelCell channel={channel} column='name' />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  expect(
+    screen.getByLabelText('Override request parameters')
+  ).toBeInTheDocument()
 })

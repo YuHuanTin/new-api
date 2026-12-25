@@ -418,9 +418,26 @@ type OpenAIResponsesResponse struct {
 	Metadata           json.RawMessage    `json:"metadata"`
 }
 
+// MarkIncomplete gives the terminal event precedence over a missing, null
+// or contradictory completed status without turning failures into successes.
+func (o *OpenAIResponsesResponse) MarkIncomplete() {
+	if status := o.StatusString(); status == "" || status == "completed" {
+		o.Status = []byte(`"incomplete"`)
+	}
+}
+
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构
 func (o *OpenAIResponsesResponse) GetOpenAIError() *types.OpenAIError {
 	return GetOpenAIError(o.Error)
+}
+
+func (o *OpenAIResponsesResponse) StatusString() string {
+	if o == nil || len(o.Status) == 0 {
+		return ""
+	}
+	var status string
+	_ = kitutil.Unmarshal(o.Status, &status)
+	return strings.TrimSpace(status)
 }
 
 type IncompleteDetails struct {
@@ -675,6 +692,26 @@ type ResponsesStreamResponse struct {
 	// Error 是裸 error 事件携带的错误对象。上游网关把错误放在事件旁边，
 	// 这里丢掉就等于把事件报告的拒绝弄丢了
 	Error any `json:"error,omitempty"`
+}
+
+// FailureType identifies the standard error event and its legacy variants.
+// A failed status under any other event is a failure, not a successful end.
+func (e *ResponsesStreamResponse) FailureType() string {
+	if e == nil {
+		return ""
+	}
+	switch e.Type {
+	case "error", "response.error", "response.failed":
+		return e.Type
+	}
+	if e.Response.StatusString() == "failed" {
+		return "error"
+	}
+	return ""
+}
+
+func (e *ResponsesStreamResponse) IsFailure() bool {
+	return e.FailureType() != ""
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构
