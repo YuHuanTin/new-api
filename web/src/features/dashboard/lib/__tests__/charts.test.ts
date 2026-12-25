@@ -22,6 +22,7 @@ import type { QuotaDataItem } from '@/features/dashboard/types'
 import type { TimeGranularity } from '@/lib/time'
 
 import { processChartData, processUserChartData } from '../charts'
+import { allocatePayout } from '../payout'
 
 const cases: Array<{
   granularity: TimeGranularity
@@ -153,4 +154,24 @@ describe.each(cases)('dashboard $granularity chart chronology', (scenario) => {
       ).toEqual([0, 0, 0, 0, 0, 0, 8])
     }
   })
+})
+
+test('payout follows the top-N ranking, rounds down, and stays exact for large totals', () => {
+  const data: QuotaDataItem[] = [
+    { username: 'a', quota: 3_000_000_000, created_at: 1 },
+    { username: 'b', quota: 1_000_000_000, created_at: 1 },
+    { username: 'c', quota: 1, created_at: 1 },
+  ]
+  const amounts = (total: number, rows: QuotaDataItem[], limit: number) =>
+    allocatePayout(total, rows, limit).map((share) => share.amount)
+  expect(amounts(500_000_000_000, data, 2)).toEqual([
+    375_000_000_000, 125_000_000_000,
+  ])
+  expect(
+    amounts(
+      100,
+      [data[2], { ...data[2], username: 'd' }, { ...data[2], username: 'e' }],
+      3
+    )
+  ).toEqual([33, 33, 33])
 })

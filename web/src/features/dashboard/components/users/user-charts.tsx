@@ -45,6 +45,8 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import type { TimeGranularity } from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
 
+import { UserPayoutPanel } from './user-payout-panel'
+
 let themeManagerPromise: Promise<
   (typeof import('@visactor/vchart'))['ThemeManager']
 > | null = null
@@ -261,6 +263,11 @@ export function UserCharts(props: UserChartsProps) {
             </div>
           )
         })}
+        <UserPayoutPanel
+          data={userData ?? []}
+          limit={topUserLimit}
+          loading={isLoading}
+        />
       </div>
     </div>
   )
