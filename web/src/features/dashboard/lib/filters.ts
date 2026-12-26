@@ -77,9 +77,7 @@ export function cleanFilters<T extends Record<string, unknown>>(
   return cleaned
 }
 
-export function getSavedGranularity(
-  override?: TimeGranularity
-): TimeGranularity {
+function getSavedGranularity(override?: TimeGranularity): TimeGranularity {
   if (override) return override
   return getSavedChartPreferences().defaultTimeGranularity
 }
