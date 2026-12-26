@@ -48,6 +48,13 @@ func (r *StreamResult) Done() {
 	r.done = true
 }
 
+// MarkDelivered records that the handler has successfully delivered a protocol
+// completion frame to the client while continuing to scan for trailing frames
+// such as usage or [DONE].
+func (r *StreamResult) MarkDelivered() {
+	r.done = true
+}
+
 // IsStopped returns whether Stop() or Done() was called during this chunk.
 func (r *StreamResult) IsStopped() bool {
 	return r.stopped

@@ -1,11 +1,13 @@
 package openai
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -365,4 +367,246 @@ func TestOaiStreamHandlerClaudeUsageBetweenDeltas(t *testing.T) {
 	assert.Contains(t, tail, `"input_tokens":7`)
 	assert.Contains(t, tail, `"cache_read_input_tokens":5`)
 	assert.Contains(t, tail, `"output_tokens":4`)
+}
+
+type notifyResponseWriter struct {
+	*httptest.ResponseRecorder
+	mu     sync.Mutex
+	onData func(written string)
+}
+
+func (w *notifyResponseWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	w.mu.Lock()
+	cb := w.onData
+	snapshot := w.ResponseRecorder.Body.String()
+	w.mu.Unlock()
+	if cb != nil {
+		cb(snapshot)
+	}
+	return n, err
+}
+
+func (w *notifyResponseWriter) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
+func (w *notifyResponseWriter) Flush() {}
+
+func (w *notifyResponseWriter) CloseNotify() <-chan bool {
+	return make(chan bool)
+}
+
+func (w *notifyResponseWriter) Size() int {
+	return w.ResponseRecorder.Body.Len()
+}
+
+func (w *notifyResponseWriter) Written() bool {
+	return w.ResponseRecorder.Body.Len() > 0
+}
+
+func TestOaiStreamHandler_OpenAIStreamsFirstChunkImmediately(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	pr, pw := io.Pipe()
+	firstSeen := make(chan struct{})
+	var once sync.Once
+	rec := &notifyResponseWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+		onData: func(written string) {
+			if strings.Contains(written, `"reasoning_content":"Think"`) {
+				once.Do(func() { close(firstSeen) })
+			}
+		},
+	}
+
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	stream := true
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o", Stream: &stream}, nil)
+	require.NoError(t, err)
+	info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}
+	info.ShouldIncludeUsage = true
+	info.DisablePing = true
+
+	var (
+		usage  *dto.Usage
+		apiErr *types.NewAPIError
+		done   = make(chan struct{})
+	)
+	go func() {
+		defer close(done)
+		usage, apiErr = OaiStreamHandler(c, info, &http.Response{Body: pr})
+	}()
+
+	_, err = fmt.Fprint(pw, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Think\"}}]}\n\n")
+	require.NoError(t, err)
+
+	select {
+	case <-firstSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first chunk was buffered instead of streamed immediately")
+	}
+
+	_, err = fmt.Fprint(pw, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"},\"finish_reason\":\"stop\"}]}\n\n")
+	require.NoError(t, err)
+	_, err = fmt.Fprint(pw, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n")
+	require.NoError(t, err)
+	_, err = fmt.Fprint(pw, "data: [DONE]\n\n")
+	require.NoError(t, err)
+	require.NoError(t, pw.Close())
+
+	<-done
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 10, usage.PromptTokens)
+	assert.Equal(t, 5, usage.CompletionTokens)
+	body := rec.Body.String()
+	assert.Equal(t, 1, strings.Count(body, `"reasoning_content":"Think"`))
+	assert.Equal(t, 1, strings.Count(body, `"content":"Hello"`))
+	assert.Contains(t, body, "data: [DONE]")
+}
+
+func TestOaiStreamHandler_ShouldIncludeUsageFalseSuppressesUsageOnlyTail(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	pr, pw := io.Pipe()
+	firstSeen := make(chan struct{})
+	var once sync.Once
+	rec := &notifyResponseWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+		onData: func(written string) {
+			if strings.Contains(written, `"content":"Hi"`) {
+				once.Do(func() { close(firstSeen) })
+			}
+		},
+	}
+
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	stream := true
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o", Stream: &stream}, nil)
+	require.NoError(t, err)
+	info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}
+	info.ShouldIncludeUsage = false
+	info.DisablePing = true
+
+	var (
+		usage  *dto.Usage
+		apiErr *types.NewAPIError
+		done   = make(chan struct{})
+	)
+	go func() {
+		defer close(done)
+		usage, apiErr = OaiStreamHandler(c, info, &http.Response{Body: pr})
+	}()
+
+	_, err = fmt.Fprint(pw, "data: {\"id\":\"c2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}],\"usage\":null}\n\n")
+	require.NoError(t, err)
+
+	select {
+	case <-firstSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("normal chunk with null usage should stream immediately")
+	}
+
+	_, err = fmt.Fprint(pw, "data: {\"id\":\"c2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+	require.NoError(t, err)
+	_, err = fmt.Fprint(pw, "data: {\"id\":\"c2\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15}}\n\n")
+	require.NoError(t, err)
+	_, err = fmt.Fprint(pw, "data: [DONE]\n\n")
+	require.NoError(t, err)
+	require.NoError(t, pw.Close())
+
+	<-done
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 12, usage.PromptTokens)
+	assert.Equal(t, 3, usage.CompletionTokens)
+	body := rec.Body.String()
+	assert.Equal(t, 1, strings.Count(body, `"content":"Hi"`))
+	assert.NotContains(t, body, `"prompt_tokens":12`)
+	assert.Contains(t, body, "data: [DONE]")
+}
+
+func TestOaiStreamHandler_ClientDisconnectAfterFinishReasonCountsAsDone(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	for _, tc := range []struct {
+		name         string
+		cancelOnText bool
+		wantReason   relaycommon.StreamEndReason
+	}{
+		{name: "disconnect after finish_reason", cancelOnText: false, wantReason: relaycommon.StreamEndReasonDone},
+		{name: "disconnect before finish_reason", cancelOnText: true, wantReason: relaycommon.StreamEndReasonClientGone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			t.Cleanup(func() {
+				_ = pr.Close()
+				_ = pw.Close()
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			canceled := make(chan struct{})
+			var once sync.Once
+			onData := func(written string) {
+				trigger := `"finish_reason":"stop"`
+				if tc.cancelOnText {
+					trigger = `"content":"Hi"`
+				}
+				if strings.Contains(written, trigger) {
+					once.Do(func() {
+						cancel()
+						close(canceled)
+					})
+				}
+			}
+			rec := &notifyResponseWriter{
+				ResponseRecorder: httptest.NewRecorder(),
+				onData:           onData,
+			}
+
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+			stream := true
+			info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o", Stream: &stream}, nil)
+			require.NoError(t, err)
+			info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}
+			info.ShouldIncludeUsage = true
+			info.DisablePing = true
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = OaiStreamHandler(c, info, &http.Response{Body: pr})
+			}()
+
+			_, _ = fmt.Fprint(pw, "data: {\"id\":\"c3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n")
+			if !tc.cancelOnText {
+				_, _ = fmt.Fprint(pw, "data: {\"id\":\"c3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+			}
+
+			select {
+			case <-canceled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("trigger chunk was not delivered")
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("handler did not stop after client disconnect")
+			}
+
+			assert.Equal(t, tc.wantReason, info.StreamStatus.EndReason)
+			assert.False(t, info.StreamStatus.HasErrors())
+		})
+	}
 }

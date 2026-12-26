@@ -2,6 +2,7 @@ package openai
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -119,6 +120,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var responseTextBuilder strings.Builder
 	var toolCount int
 	var usage = &dto.Usage{}
+	var pendingStreamData string
 	var lastStreamData string
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
 	// upstreamStreamError 记录上游在流里直接给出的错误（例如 cyber_policy
@@ -126,47 +128,72 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// 诊断信息
 	var upstreamStreamError *types.NewAPIError
 
-	scanChatStream(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
-				sr.Error(err)
+	// FlushWriter returns nil after a successful write; if the client canceled
+	// during the write itself (for example immediately after reading the
+	// completion frame), helper.StringData may return context.Canceled after
+	// writing the bytes. Check delivery state on both paths.
+	forwardStreamChunk := func(chunk string, sr *helper.StreamResult) {
+		err := HandleStreamFormat(c, info, chunk, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+		if info.RelayFormat == types.RelayFormatOpenAI && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
+			if err == nil || (c.Request != nil && c.Request.Context().Err() != nil && errors.Is(err, c.Request.Context().Err())) {
+				sr.MarkDelivered()
 			}
 		}
-		if len(data) > 0 {
-			if lastStreamData != "" {
-				secondLastStreamData = lastStreamData
+		if err != nil {
+			if c.Request != nil && c.Request.Context().Err() != nil && errors.Is(err, c.Request.Context().Err()) {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+				return
 			}
+			common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+			sr.Error(err)
+		}
+	}
 
-			lastStreamData = data
-			// 绝大多数分片没有 error 字段，先用字符串检查挡掉，避免在流式热路径上
-			// 为每个分片多解析一次 JSON
-			if strings.Contains(data, `"error"`) {
-				var chunk dto.ChatCompletionsStreamResponse
-				if err := common.UnmarshalJsonStr(data, &chunk); err == nil {
-					if oaiErr := chunk.GetOpenAIError(); oaiErr != nil {
-						var opts []types.NewAPIErrorOptions
-						if c.Writer.Written() {
-							// 已经写出流后不能再换渠道重试，否则同一个响应里会追加
-							// 第二条流，客户端收到重复内容
-							opts = append(opts, types.ErrOptionWithSkipRetry())
-						}
-						upstreamStreamError = upstreamStreamErrorFromUpstream(oaiErr, opts...)
-						if hit, _ := dto.DetectCyberPolicy(oaiErr); hit {
-							info.CyberPolicyViolation = true
-						}
-						// 错误帧不再当正常分片下发，交给统一的错误帧流程
-						lastStreamData = ""
-						sr.Stop(upstreamStreamError)
-						return
+	scanChatStream(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if pendingStreamData != "" {
+			forwardStreamChunk(pendingStreamData, sr)
+			pendingStreamData = ""
+		}
+		if len(data) == 0 {
+			return
+		}
+		if lastStreamData != "" {
+			secondLastStreamData = lastStreamData
+		}
+
+		lastStreamData = data
+		// 绝大多数分片没有 error 字段，先用字符串检查挡掉，避免在流式热路径上
+		// 为每个分片多解析一次 JSON
+		if strings.Contains(data, `"error"`) {
+			var chunk dto.ChatCompletionsStreamResponse
+			if err := common.UnmarshalJsonStr(data, &chunk); err == nil {
+				if oaiErr := chunk.GetOpenAIError(); oaiErr != nil {
+					var opts []types.NewAPIErrorOptions
+					if c.Writer.Written() {
+						// 已经写出流后不能再换渠道重试，否则同一个响应里会追加
+						// 第二条流，客户端收到重复内容
+						opts = append(opts, types.ErrOptionWithSkipRetry())
 					}
+					upstreamStreamError = upstreamStreamErrorFromUpstream(oaiErr, opts...)
+					if hit, _ := dto.DetectCyberPolicy(oaiErr); hit {
+						info.CyberPolicyViolation = true
+					}
+					// 错误帧不再当正常分片下发，交给统一的错误帧流程
+					lastStreamData = ""
+					sr.Stop(upstreamStreamError)
+					return
 				}
 			}
-			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
-				sr.Error(err)
-			}
 		}
+		if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
+			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+			sr.Error(err)
+		}
+		if info.RelayFormat == types.RelayFormatOpenAI && (info.ShouldIncludeUsage || !ojson.Get(data, "usage").IsObject()) {
+			forwardStreamChunk(data, sr)
+			return
+		}
+		pendingStreamData = data
 	})
 
 	if upstreamStreamError != nil {
@@ -204,8 +231,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
-		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+		if pendingStreamData != "" && shouldSendLastResp {
+			_ = sendStreamData(c, info, pendingStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 		}
 	}
 

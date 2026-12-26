@@ -2,15 +2,135 @@ package channel
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type stubRequestAdaptor struct {
+	url string
+}
+
+func (a *stubRequestAdaptor) Init(*relaycommon.RelayInfo) {}
+func (a *stubRequestAdaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dto.GeminiChatRequest) (any, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) ConvertClaudeRequest(*gin.Context, *relaycommon.RelayInfo, *dto.ClaudeRequest) (any, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) ConvertOpenAIRequest(*gin.Context, *relaycommon.RelayInfo, *dto.GeneralOpenAIRequest) (any, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) ConvertOpenAIResponsesRequest(*gin.Context, *relaycommon.RelayInfo, dto.OpenAIResponsesRequest) (any, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) ConvertRerankRequest(*gin.Context, int, dto.RerankRequest) (any, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) ConvertEmbeddingRequest(*gin.Context, *relaycommon.RelayInfo, dto.EmbeddingRequest) (any, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) ConvertAudioRequest(*gin.Context, *relaycommon.RelayInfo, dto.AudioRequest) (io.Reader, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) ConvertImageRequest(*gin.Context, *relaycommon.RelayInfo, dto.ImageRequest) (any, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) DoRequest(*gin.Context, *relaycommon.RelayInfo, io.Reader) (any, error) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) DoResponse(*gin.Context, *http.Response, *relaycommon.RelayInfo) (any, *types.NewAPIError) {
+	return nil, nil
+}
+func (a *stubRequestAdaptor) GetModelList() []string { return nil }
+func (a *stubRequestAdaptor) GetChannelName() string { return "stub" }
+func (a *stubRequestAdaptor) GetRequestURL(*relaycommon.RelayInfo) (string, error) {
+	return a.url, nil
+}
+func (a *stubRequestAdaptor) SetupRequestHeader(*gin.Context, *http.Header, *relaycommon.RelayInfo) error {
+	return nil
+}
+
+func TestDoRequest_ClientCancelAbortsUpstreamAndSkipsRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(Adaptor, *gin.Context, *relaycommon.RelayInfo) (*http.Response, error)
+	}{
+		{
+			name: "DoApiRequest",
+			call: func(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo) (*http.Response, error) {
+				return DoApiRequest(a, c, info, nil)
+			},
+		},
+		{
+			name: "DoFormRequest",
+			call: func(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo) (*http.Response, error) {
+				return DoFormRequest(a, c, info, nil)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reached := make(chan struct{})
+			canceled := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(reached)
+				select {
+				case <-r.Context().Done():
+					close(canceled)
+				case <-time.After(3 * time.Second):
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			reqCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(reqCtx)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := tc.call(&stubRequestAdaptor{url: server.URL}, c, info)
+				errCh <- err
+			}()
+
+			select {
+			case <-reached:
+			case <-time.After(2 * time.Second):
+				t.Fatal("upstream handler was not reached")
+			}
+			cancel()
+
+			select {
+			case <-canceled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("upstream request context was not canceled")
+			}
+
+			err := <-errCh
+			require.Error(t, err)
+			var apiErr *types.NewAPIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, types.ErrorCode("client_gone"), apiErr.GetErrorCode())
+			assert.Equal(t, 499, apiErr.StatusCode)
+			assert.True(t, types.IsSkipRetryError(apiErr))
+			assert.Equal(t, "local", service.RelayErrorSource(apiErr))
+			assert.Equal(t, "stop", service.DecideRelayRetry(c, apiErr, 2).Action)
+			assert.False(t, service.ShouldDisableChannel(apiErr))
+		})
+	}
+}
 
 func TestNewTaskAPIRequestInheritsClientCancellation(t *testing.T) {
 	recorder := httptest.NewRecorder()
