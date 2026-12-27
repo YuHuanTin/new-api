@@ -33,8 +33,11 @@ func LocalDebugCapture() gin.HandlerFunc {
 		gzipEncoded := strings.Contains(strings.ToLower(headers.Get("Content-Encoding")), "gzip")
 		var body []byte
 		if c.Request.Body != nil && c.Request.Body != http.NoBody {
-			read, err := io.ReadAll(c.Request.Body)
+			// 预读时提前统计原始客户端请求体传输速度，供后续 relay 路由复用。
+			metrics := common.NewTransferMetrics()
+			read, err := io.ReadAll(metrics.WrapClientRequestBody(c.Request.Body))
 			_ = c.Request.Body.Close()
+			c.Request = c.Request.WithContext(withPreReadTransferMetrics(c.Request.Context(), metrics))
 			if err != nil && len(read) == 0 {
 				body = []byte("(read failed: " + err.Error() + ")")
 			} else {

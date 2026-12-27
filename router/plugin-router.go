@@ -31,6 +31,7 @@ type pluginDispatchState struct {
 	writer     *gatedResponseWriter
 	requestID  string
 	language   string
+	metrics    *common.TransferMetrics
 }
 
 func (s *pluginDispatchState) markHit() {
@@ -389,6 +390,12 @@ func importPluginDispatchState() gin.HandlerFunc {
 		if state != nil {
 			if c.FullPath() != "" {
 				state.markHit()
+				// 仅在真正命中插件路由时挂载或透传测速器，避免影响回退到 NoRoute 的网页请求。
+				if state.metrics != nil {
+					c.Set(common.KeyTransferMetrics, state.metrics)
+				} else {
+					state.metrics = middleware.AttachTransferMetrics(c)
+				}
 			}
 			if state.requestID != "" {
 				c.Set(common.RequestIdKey, state.requestID)
@@ -455,6 +462,7 @@ func (d *pluginRouteDispatcher) dispatch(c *gin.Context) {
 		generation: generation,
 		requestID:  c.GetString(common.RequestIdKey),
 		language:   c.GetString(string(constant.ContextKeyLanguage)),
+		metrics:    common.GetTransferMetrics(c),
 	}
 	gatedWriter := newGatedResponseWriter(c.Writer)
 	state.writer = gatedWriter
@@ -462,6 +470,9 @@ func (d *pluginRouteDispatcher) dispatch(c *gin.Context) {
 
 	generation.RuntimeHandler().ServeHTTP(gatedWriter, c.Request)
 	if state.hit.Load() {
+		if state.metrics != nil {
+			c.Set(common.KeyTransferMetrics, state.metrics)
+		}
 		if !c.Writer.Written() {
 			c.Writer.WriteHeaderNow()
 		}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -78,8 +79,15 @@ func (t *upstreamCaptureTransport) RoundTrip(original *http.Request) (*http.Resp
 		// 保留调用方已有的空值和多值；将自动 gzip 值放在首位，由本包装负责响应解压。
 		req.Header["Accept-Encoding"] = append([]string{"gzip"}, req.Header["Accept-Encoding"]...)
 	}
+	var upstreamMetrics *common.UpstreamTransferAttempt
+	if metrics := common.GetTransferMetrics(t.context); metrics != nil {
+		upstreamMetrics = metrics.StartUpstreamAttempt()
+	}
 	trace := &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) {
+			if upstreamMetrics != nil {
+				upstreamMetrics.ResetSend()
+			}
 			capture.mu.Lock()
 			capture.headers = make(http.Header)
 			capture.requestBody = nil
@@ -92,11 +100,17 @@ func (t *upstreamCaptureTransport) RoundTrip(original *http.Request) (*http.Resp
 			capture.headers[key] = append(capture.headers[key], values...)
 			capture.mu.Unlock()
 		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			// 仅在请求完整写入后推进 US 结束时间，避免上游断连/超时拉低速率。
+			if upstreamMetrics != nil && info.Err == nil {
+				upstreamMetrics.MarkSendDone(time.Now())
+			}
+		},
 	}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	reqExpectedBytes := captureExpectedBytes(req.ContentLength)
 	if req.Body != nil && req.Body != http.NoBody {
-		req.Body = &upstreamCaptureBody{ReadCloser: req.Body, capture: capture, trailers: req.Trailer, expectedBytes: reqExpectedBytes}
+		req.Body = &upstreamCaptureBody{ReadCloser: req.Body, capture: capture, metrics: upstreamMetrics, trailers: req.Trailer, expectedBytes: reqExpectedBytes}
 	}
 	if original.GetBody != nil {
 		req.GetBody = func() (io.ReadCloser, error) {
@@ -104,7 +118,7 @@ func (t *upstreamCaptureTransport) RoundTrip(original *http.Request) (*http.Resp
 			if err != nil {
 				return nil, err
 			}
-			return &upstreamCaptureBody{ReadCloser: body, capture: capture, trailers: req.Trailer, expectedBytes: reqExpectedBytes}, nil
+			return &upstreamCaptureBody{ReadCloser: body, capture: capture, metrics: upstreamMetrics, trailers: req.Trailer, expectedBytes: reqExpectedBytes}, nil
 		}
 	}
 	resp, err := t.base.RoundTrip(req)
@@ -133,6 +147,7 @@ func (t *upstreamCaptureTransport) RoundTrip(original *http.Request) (*http.Resp
 		resp.Body = &upstreamCaptureBody{
 			ReadCloser:    resp.Body,
 			capture:       capture,
+			metrics:       upstreamMetrics,
 			response:      true,
 			trailers:      resp.Trailer,
 			expectedBytes: captureExpectedBytes(resp.ContentLength),
@@ -187,6 +202,7 @@ func captureExpectedBytes(contentLength int64) int {
 type upstreamCaptureBody struct {
 	io.ReadCloser
 	capture       *upstreamCapture
+	metrics       *common.UpstreamTransferAttempt
 	response      bool
 	trailers      http.Header
 	expectedBytes int
@@ -202,7 +218,14 @@ func (b *upstreamCaptureBody) Close() error {
 }
 
 func (b *upstreamCaptureBody) Read(p []byte) (int, error) {
+	var before time.Time
+	if b.metrics != nil {
+		before = time.Now()
+	}
 	n, err := b.ReadCloser.Read(p)
+	if b.metrics != nil {
+		b.metrics.RecordBodyRead(b.response, before, time.Now(), n, err)
+	}
 	if n == 0 && err == nil {
 		return n, err
 	}
