@@ -347,7 +347,7 @@ func ListTaskPlugins(c *gin.Context) {
 			item.Remark = row.Remark
 			if message := runtimeErrors[key]; message != "" {
 				item.RuntimeStatus = "compile_failed"
-				item.RuntimeError = message
+				item.RuntimeError = common.ViewerErrorText(c, message)
 			} else if runtimeMeta, ok := override[key]; ok {
 				item.Meta = runtimeMeta
 			} else if !row.Enabled {
@@ -373,7 +373,7 @@ func ListTaskPlugins(c *gin.Context) {
 				item.RuntimeStatus = "disabled"
 			} else if message := runtimeErrors[key]; message != "" {
 				item.RuntimeStatus = "compile_failed"
-				item.RuntimeError = message
+				item.RuntimeError = common.ViewerErrorText(c, message)
 			}
 		}
 		if !hasFactory {
@@ -419,6 +419,14 @@ func GetTaskPluginRuntime(c *gin.Context) {
 	}
 	if lastRebuild.Status == "" {
 		lastRebuild.Status = "never"
+	}
+	lastRebuild.Error = common.ViewerErrorText(c, lastRebuild.Error)
+	if !common.IsRootViewer(c) {
+		redacted := make(map[string]string, len(pluginErrors))
+		for key, detail := range pluginErrors {
+			redacted[key] = common.PublicErrorText(detail)
+		}
+		pluginErrors = redacted
 	}
 	lastRebuild.PluginErrorCount = len(pluginErrors)
 	if lastRebuild.Status == "success" && len(pluginErrors) > 0 {
@@ -911,6 +919,20 @@ func UpdateTaskPluginMarketplaceSources(c *gin.Context) {
 	common.ApiSuccess(c, sources)
 }
 
+// imageGenerationModels lists the models a manual test can submit via
+// the synchronous host protocol, independently of the ordinary relay paths.
+func imageGenerationModels(meta jsplugin.Meta) []string {
+	for _, claim := range meta.Protocols {
+		if claim.Name == jsplugin.ProtocolOpenAIImage {
+			if len(claim.Models) == 0 {
+				return meta.Models
+			}
+			return claim.Models
+		}
+	}
+	return nil
+}
+
 // relayPaths lists the incoming paths of a plugin's relay routes, each once.
 func relayPaths(meta jsplugin.Meta) []string {
 	paths := make([]string, 0, len(meta.Relay))
@@ -1007,13 +1029,14 @@ func GetTaskPluginOptions(c *gin.Context) {
 				"refresh":         parts.Refresh,
 
 				// The channel form of a provider or task channel.
-				"channelConfig":      loaded.Meta.ChannelConfig,
-				"keyHint":            nil,
-				"checkKey":           loaded.HasProviderHook("checkKey"),
-				"balance":            loaded.HasProviderHook("buildBalanceRequest") && loaded.HasProviderHook("parseBalance"),
-				"relayPaths":         relayPaths(loaded.Meta),
-				"relayRoutes":        relayRouteOptions(loaded.Meta),
-				"responsesWebsocket": loaded.Meta.ServesResponsesWebSocket(""),
+				"channelConfig":         loaded.Meta.ChannelConfig,
+				"keyHint":               nil,
+				"checkKey":              loaded.HasProviderHook("checkKey"),
+				"balance":               loaded.HasProviderHook("buildBalanceRequest") && loaded.HasProviderHook("parseBalance"),
+				"relayPaths":            relayPaths(loaded.Meta),
+				"imageGenerationModels": imageGenerationModels(loaded.Meta),
+				"relayRoutes":           relayRouteOptions(loaded.Meta),
+				"responsesWebsocket":    loaded.Meta.ServesResponsesWebSocket(""),
 			}
 			if hash := loaded.MediaReadHash(); hash != "" {
 				option["media_read_hash"] = hash

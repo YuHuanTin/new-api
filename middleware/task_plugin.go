@@ -92,7 +92,7 @@ func NativeRouteCredential(pluginKeys ...string) gin.HandlerFunc {
 			}
 			if removed {
 				c.Request.URL.RawQuery = strings.Join(kept, "&")
-				c.Request.RequestURI = c.Request.URL.RequestURI()
+				c.Request.RequestURI = common.RequestRelativeURL(c.Request.URL)
 			}
 			headerKey := header.Get("X-Goog-Api-Key")
 			header.Del("X-Goog-Api-Key")
@@ -561,7 +561,7 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 			pinEndpoint(c)
 			return
 		}
-		endpoint, found := lookupTaskPluginEndpoint(generation, c.Request.Method, c.Request.URL.Path, request.Model)
+		endpoint, found := LookupTaskPluginEndpoint(generation, c.Request.Method, c.Request.URL.Path, request.Model)
 		if !found {
 			c.Set(contextKeyTaskPluginEndpointModel, *request)
 			c.Next()
@@ -604,7 +604,7 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 	}
 }
 
-func lookupTaskPluginEndpoint(generation *pluginruntime.RoutingGeneration, method, path, modelName string) (pluginruntime.PinnedEndpoint, bool) {
+func LookupTaskPluginEndpoint(generation *pluginruntime.RoutingGeneration, method, path, modelName string) (pluginruntime.PinnedEndpoint, bool) {
 	lookupModel, pinModel, mappedModel := modelName, modelName, ""
 	if declared, ok := generation.CanonicalModel(modelName); ok {
 		lookupModel, pinModel = declared, declared
@@ -656,7 +656,7 @@ func PinTaskPluginEndpoint() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		pinnedEndpoint, found := lookupTaskPluginEndpoint(generation, c.Request.Method, c.Request.URL.Path, claimedModel)
+		pinnedEndpoint, found := LookupTaskPluginEndpoint(generation, c.Request.Method, c.Request.URL.Path, claimedModel)
 		if !found {
 			c.Set(contextKeyTaskPluginEndpointModel, *modelRequest)
 			c.Next()
@@ -1747,7 +1747,7 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	if requestplugin.Stopped(taskErr) {
 		// A request plugin's stop keeps its code and message, as on chat
 		// routes.
-		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, taskErr.Message, false
+		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, common.PublicErrorText(taskErr.Message), false
 	}
 	sanitized.RequestID = c.GetString(common.RequestIdKey)
 	hasRenderer, err := pinned.Plugin.Engine.HasCallablePath(c.Request.Context(), "native", "error")
@@ -1840,7 +1840,7 @@ func sanitizedTaskPluginError(status int, detail string) dto.TaskPluginError {
 		}
 	}
 	if detail != "" && taskErr.HTTPStatus < 500 {
-		taskErr.Message = detail
+		taskErr.Message = common.PublicErrorText(detail)
 	}
 	return taskErr
 }

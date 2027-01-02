@@ -258,6 +258,10 @@ func systemInstanceSyncStates(instance *model.SystemInstance) map[string]NodeSyn
 // applied but not a topic reads that data from the database or a shared cache,
 // so it always runs the latest revision.
 func GetNodeSyncStatus() (NodeSyncStatus, error) {
+	return GetNodeSyncStatusForViewer(false)
+}
+
+func GetNodeSyncStatusForViewer(isRoot bool) (NodeSyncStatus, error) {
 	instances, err := model.ListSystemInstances()
 	if err != nil {
 		return NodeSyncStatus{}, err
@@ -312,15 +316,26 @@ func GetNodeSyncStatus() (NodeSyncStatus, error) {
 				// node without any sync state predates node sync.
 				synced = len(applied[index]) > 0
 			}
-			errors := state.Errors
-			if errors == nil {
-				errors = map[string]string{}
+			errText := state.Error
+			errorsMap := state.Errors
+			if !isRoot {
+				errText = common.PublicErrorText(errText)
+				if len(errorsMap) > 0 {
+					redacted := make(map[string]string, len(errorsMap))
+					for key, message := range errorsMap {
+						redacted[key] = common.PublicErrorText(message)
+					}
+					errorsMap = redacted
+				}
+			}
+			if errorsMap == nil {
+				errorsMap = map[string]string{}
 			}
 			node.Topics[topic.Topic] = NodeSyncNodeTopic{
 				Synced:    synced,
 				AppliedAt: state.AppliedAt,
-				Error:     state.Error,
-				Errors:    errors,
+				Error:     errText,
+				Errors:    errorsMap,
 			}
 		}
 		status.Nodes = append(status.Nodes, node)

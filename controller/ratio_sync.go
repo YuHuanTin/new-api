@@ -586,7 +586,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			testResults = append(testResults, dto.TestResult{
 				Name:   r.Name,
 				Status: "error",
-				Error:  r.Err,
+				Error:  common.ViewerErrorText(c, r.Err),
 			})
 		} else {
 			testResults = append(testResults, dto.TestResult{

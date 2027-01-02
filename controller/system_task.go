@@ -30,7 +30,7 @@ func CreateLogCleanupSystemTask(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    task.ToResponse(),
+		"data":    task.ToResponseForViewer(common.IsRootViewer(c)),
 	})
 }
 
@@ -61,7 +61,7 @@ func GetCurrentSystemTask(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    task.ToResponse(),
+		"data":    task.ToResponseForViewer(common.IsRootViewer(c)),
 	})
 }
 
@@ -82,9 +82,10 @@ func ListSystemTasks(c *gin.Context) {
 		return
 	}
 
+	isRoot := common.IsRootViewer(c)
 	responses := make([]model.SystemTaskResponse, 0, len(tasks))
 	for _, task := range tasks {
-		responses = append(responses, task.ToResponse())
+		responses = append(responses, task.ToResponseForViewer(isRoot))
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -139,6 +140,6 @@ func GetSystemTask(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    task.ToResponse(),
+		"data":    task.ToResponseForViewer(common.IsRootViewer(c)),
 	})
 }

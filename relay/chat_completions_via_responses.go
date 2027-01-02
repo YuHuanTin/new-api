@@ -161,7 +161,8 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	if apiErr := requestplugin.Egress(c, info, jsonData); apiErr != nil {
+	jsonData, apiErr := finalizeTextRequest(c, info, adaptor, jsonData)
+	if apiErr != nil {
 		return nil, apiErr
 	}
 

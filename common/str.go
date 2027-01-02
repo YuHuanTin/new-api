@@ -138,3 +138,7 @@ func MaskEmail(email string) string {
 func MaskSensitiveInfo(str string, upstreamURLs ...string) string {
 	return kitutil.MaskSensitiveInfo(str, upstreamURLs...)
 }
+
+func MaskErrorSecrets(str string) string {
+	return kitutil.MaskErrorSecrets(str)
+}

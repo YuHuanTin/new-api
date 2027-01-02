@@ -149,12 +149,15 @@ func fetchCodexChannelWhamData(
 		}
 	}
 
+	ok := statusCode >= 200 && statusCode < 300
+	if !ok {
+		body = []byte(common.ViewerErrorFieldsJSON(c, string(body)))
+	}
 	var payload any
 	if common.Unmarshal(body, &payload) != nil {
 		payload = string(body)
 	}
 
-	ok := statusCode >= 200 && statusCode < 300
 	resp := gin.H{
 		"success":         ok,
 		"message":         "",

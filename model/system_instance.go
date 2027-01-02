@@ -86,9 +86,17 @@ func DeleteStaleSystemInstance(nodeName string, now int64) (bool, error) {
 }
 
 func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
+	return instance.ToResponseForViewer(now, false)
+}
+
+func (instance *SystemInstance) ToResponseForViewer(now int64, isRoot bool) SystemInstanceResponse {
 	status := SystemInstanceStatusOnline
 	if now-instance.LastSeenAt > SystemInstanceStaleAfterSeconds {
 		status = SystemInstanceStatusStale
+	}
+	info := instance.Info
+	if !isRoot {
+		info = common.PublicErrorFieldsJSON(info)
 	}
 	return SystemInstanceResponse{
 		NodeName:          instance.NodeName,
@@ -96,7 +104,7 @@ func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
 		StaleAfterSeconds: SystemInstanceStaleAfterSeconds,
 		StartedAt:         instance.StartedAt,
 		LastSeenAt:        instance.LastSeenAt,
-		Info:              decodeSystemInstanceInfo(instance.Info),
+		Info:              decodeSystemInstanceInfo(info),
 	}
 }
 

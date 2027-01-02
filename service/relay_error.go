@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -111,5 +112,10 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
+	maskedMsg := err.MaskSensitiveError(common.UpstreamAddresses(c)...)
+	rawMsg := common.MaskErrorSecrets(err.Error())
+	if rawMsg != "" && rawMsg != maskedMsg {
+		other.SetRoot("raw_error", fmt.Sprintf("%s (status code: %d)", rawMsg, err.StatusCode))
+	}
 	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }

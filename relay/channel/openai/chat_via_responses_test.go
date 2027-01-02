@@ -764,7 +764,8 @@ func TestOaiChatToResponsesStreamHandlerKeepsCyberPolicyErrorCode(t *testing.T) 
 	got := recorder.Body.String()
 	assert.Contains(t, got, `event: error`)
 	assert.Contains(t, got, `"code":"cyber_policy"`)
-	assert.Equal(t, 2, strings.Count(got, "dial tcp backend.test:8080: i/o timeout"))
+	assert.Equal(t, 2, strings.Count(got, "Network connection failed or server not responding"))
+	assert.NotContains(t, got, "backend.test:8080")
 	assert.Contains(t, got, `event: response.failed`)
 }
 

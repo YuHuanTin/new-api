@@ -240,6 +240,7 @@ func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 	cache := getChannelAffinityCache()
 	deleted, err := cache.DeleteByPrefix(ruleName)
 	if err != nil {
+		common.SysError(common.LogText("channel affinity cache delete many failed: err=%v", err))
 		return 0, err
 	}
 	return deleted, nil

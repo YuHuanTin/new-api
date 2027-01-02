@@ -19,9 +19,10 @@ func ListSystemInstances(c *gin.Context) {
 	}
 
 	now := common.GetTimestamp()
+	isRoot := common.IsRootViewer(c)
 	responses := make([]model.SystemInstanceResponse, 0, len(instances))
 	for _, instance := range instances {
-		responses = append(responses, instance.ToResponse(now))
+		responses = append(responses, instance.ToResponseForViewer(now, isRoot))
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -34,7 +35,7 @@ func ListSystemInstances(c *gin.Context) {
 // GetNodeSync answers whether each node runs the latest revision of every
 // sync topic.
 func GetNodeSync(c *gin.Context) {
-	status, err := service.GetNodeSyncStatus()
+	status, err := service.GetNodeSyncStatusForViewer(common.IsRootViewer(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return

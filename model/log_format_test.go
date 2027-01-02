@@ -35,6 +35,27 @@ func TestFormatUserLogsStripsQuotaSaturation(t *testing.T) {
 	require.Contains(t, parsed, "model_price")
 }
 
+func TestUserConsumeLogHidesStoredStreamConnectionErrors(t *testing.T) {
+	const rawOther = `{"stream_status":{"status":"error","end_reason":"scanner_error","end_error":"read tcp backend.test:8080: i/o timeout","errors":["dial tcp backend.test:8080: i/o timeout","Overloaded"]},"root_info":{"raw_error":"dial tcp 10.0.0.5:8080: connection refused (status code: 502)"}}`
+
+	userLogs := []*Log{{Type: LogTypeConsume, Other: rawOther}}
+	formatUserLogs(userLogs, 0)
+	assert.JSONEq(t, `{"stream_status":{"status":"error","end_reason":"scanner_error","end_error":"Network connection failed or server not responding","errors":["Network connection failed or server not responding","Overloaded"]}}`, userLogs[0].Other)
+
+	adminLogs := []*Log{{Type: LogTypeError, Content: "dial tcp 10.0.0.5:8080: connection refused", Other: rawOther}}
+	FormatAdminLogs(adminLogs)
+	assert.Equal(t, "Network connection failed or server not responding", adminLogs[0].Content)
+	assert.NotContains(t, adminLogs[0].Other, "raw_error")
+	assert.NotContains(t, adminLogs[0].Other, "backend.test:8080")
+	assert.JSONEq(t, `{"stream_status":{"status":"error","end_reason":"scanner_error","end_error":"Network connection failed or server not responding","errors":["Network connection failed or server not responding","Overloaded"]}}`, adminLogs[0].Other)
+
+	rootLogs := []*Log{{Type: LogTypeError, Content: "status_code=502, Network connection failed or server not responding", Other: rawOther}}
+	FormatRootLogs(rootLogs)
+	assert.Equal(t, "dial tcp 10.0.0.5:8080: connection refused (status code: 502)", rootLogs[0].Content)
+	assert.Contains(t, rootLogs[0].Other, "read tcp backend.test:8080: i/o timeout")
+	assert.Contains(t, rootLogs[0].Other, "dial tcp backend.test:8080: i/o timeout")
+}
+
 // TestLogFormatDerivesNormalizedInputTotal 验证派生只读已有字段、不写库，
 // 且剥离 admin_info 后普通用户仍能拿到总输入。
 func TestLogFormatDerivesNormalizedInputTotal(t *testing.T) {

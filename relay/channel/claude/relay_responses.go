@@ -89,7 +89,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return nil, upstreamErr
 		}
 		types.ErrOptionWithSkipRetry()(upstreamErr)
-		results, handled := state.FailResponsesStream("server_error", upstreamErr.Error(), "")
+		results, handled := service.FailResponsesStream(c, state, upstreamErr)
 		if !handled {
 			return nil, upstreamErr
 		}

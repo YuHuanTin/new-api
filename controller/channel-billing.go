@@ -762,7 +762,7 @@ func UpdateChannelBalance(c *gin.Context) {
 		response["balance"] = result.Balance
 		response["balance_detail"] = result.Detail
 	} else {
-		response["raw_response"] = result.RawResponse
+		response["raw_response"] = common.ViewerErrorFieldsJSON(c, result.RawResponse)
 	}
 	c.JSON(http.StatusOK, response)
 }
@@ -855,7 +855,7 @@ func GetChannelBalanceTask(c *gin.Context) {
 		common.ApiErrorT(c, "Balance update task not found")
 		return
 	}
-	response := task.ToResponse()
+	response := task.ToResponseForViewer(common.IsRootViewer(c))
 	common.ApiSuccess(c, gin.H{
 		"task_id": response.TaskID,
 		"status":  response.Status,

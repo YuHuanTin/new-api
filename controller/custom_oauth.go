@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -174,7 +175,12 @@ func FetchCustomOAuthDiscovery(c *gin.Context) {
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		common.ApiErrorT(c, "Failed to create the Discovery request: {{error}}", map[string]any{"error": err.Error()})
+		logger.LogWarn(c.Request.Context(), common.LogText("failed to create OIDC discovery request: %s", common.MaskErrorSecrets(err.Error())))
+		if common.IsRootViewer(c) {
+			common.ApiErrorT(c, "Failed to create the Discovery request: {{error}}", map[string]any{"error": common.MaskErrorSecrets(err.Error())})
+		} else {
+			common.ApiErrorT(c, "Invalid Discovery URL. Only http and https are supported")
+		}
 		return
 	}
 	httpReq.Header.Set("Accept", "application/json")
@@ -182,7 +188,12 @@ func FetchCustomOAuthDiscovery(c *gin.Context) {
 	client := &http.Client{Timeout: 20 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		common.ApiErrorT(c, "Failed to fetch the Discovery configuration: {{error}}", map[string]any{"error": err.Error()})
+		logger.LogWarn(c.Request.Context(), common.LogText("failed to fetch OIDC discovery: %s", common.MaskErrorSecrets(err.Error())))
+		if common.IsRootViewer(c) {
+			common.ApiErrorT(c, "Failed to fetch the Discovery configuration: {{error}}", map[string]any{"error": common.MaskErrorSecrets(err.Error())})
+		} else {
+			common.ApiErrorT(c, "Unable to connect to {{provider}} server, please try again later", providerParams("OIDC"))
+		}
 		return
 	}
 	defer resp.Body.Close()
@@ -193,13 +204,19 @@ func FetchCustomOAuthDiscovery(c *gin.Context) {
 		if message == "" {
 			message = resp.Status
 		}
-		common.ApiErrorT(c, "Failed to fetch the Discovery configuration: {{error}}", map[string]any{"error": message})
+		logger.LogWarn(c.Request.Context(), common.LogText("OIDC discovery returned status %d: %s", resp.StatusCode, common.MaskErrorSecrets(message)))
+		if common.IsRootViewer(c) {
+			common.ApiErrorT(c, "Failed to fetch the Discovery configuration: {{error}}", map[string]any{"error": common.MaskErrorSecrets(message)})
+		} else {
+			common.ApiErrorT(c, "Failed to fetch the Discovery configuration: {{error}}", map[string]any{"error": strconv.Itoa(resp.StatusCode)})
+		}
 		return
 	}
 
 	var discovery map[string]any
 	if err = common.DecodeJson(resp.Body, &discovery); err != nil {
-		common.ApiErrorT(c, "Failed to parse the Discovery configuration: {{error}}", map[string]any{"error": err.Error()})
+		logger.LogWarn(c.Request.Context(), common.LogText("failed to parse OIDC discovery: %s", common.MaskErrorSecrets(err.Error())))
+		common.ApiErrorT(c, "Failed to parse the Discovery configuration: {{error}}", map[string]any{"error": common.ViewerError(c, err).Error()})
 		return
 	}
 

@@ -99,7 +99,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	// code 为空时由 FailResponsesStream 统一回填 server_error
 	failResponsesStream := func(code string, err error) bool {
-		failureResults, handled := state.FailResponsesStream(code, err.Error(), "")
+		failureResults, handled := service.FailResponsesStream(c, state, err, code)
 		if !handled {
 			return false
 		}
